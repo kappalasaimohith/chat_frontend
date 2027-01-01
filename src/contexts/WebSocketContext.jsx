@@ -8,6 +8,8 @@ export function useWebSocket() {
   return useContext(WebSocketContext);
 }
 
+const API_BASE_URL = (import.meta.env.VITE_API_URL || 'http://localhost:5000').replace(/\/+$/, '');
+
 export function WebSocketProvider({ children }) {
   const { session } = useSupabase();
   const [socket, setSocket] = useState(null);
@@ -16,29 +18,32 @@ export function WebSocketProvider({ children }) {
   const [connectionError, setConnectionError] = useState(null);
   const [messages, setMessages] = useState({});
   const [currentChatId, setCurrentChatId] = useState(null);
+  const currentChatIdRef = useRef(null);
   const joinedChats = useRef(new Set());
   const messageQueue = useRef([]);
 
   useEffect(() => {
+    currentChatIdRef.current = currentChatId;
+  }, [currentChatId]);
+
+  useEffect(() => {
     if (!session) {
-      if (socket) {
-        socket.close();
-        setSocket(null);
-        setConnected(false);
-      }
+      setSocket(null);
+      setConnected(false);
+      setConnecting(false);
       return;
     }
 
-    const API_BASE_URL = import.meta.env.VITE_API_URL || 'http://localhost:5000';
-    // Parse host/port from API_BASE_URL
-    let wsHost;
+    // Parse host/port and protocol from API_BASE_URL
+    let wsHost = 'localhost:5000';
+    let protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     try {
       const url = new URL(API_BASE_URL);
       wsHost = url.host;
+      protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
     } catch {
-      wsHost = 'localhost:5000';
+      // Keep localhost defaults
     }
-    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     const wsUrl = `${protocol}//${wsHost}/ws?token=${session.access_token}`;
 
     const ws = new WebSocket(wsUrl);
@@ -59,11 +64,13 @@ export function WebSocketProvider({ children }) {
       setConnected(true);
       setConnecting(false);
       // Always join the current chat after connecting
-      if (currentChatId) {
-        ws.send(JSON.stringify({ type: 'join', chat_id: currentChatId }));
+      if (currentChatIdRef.current) {
+        ws.send(JSON.stringify({ type: 'join', chat_id: currentChatIdRef.current }));
       }
       pingInterval = setInterval(() => {
-        ws.send(JSON.stringify({ type: 'ping' }));
+        if (ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({ type: 'ping' }));
+        }
       }, 20000);
     };
 
@@ -135,8 +142,9 @@ export function WebSocketProvider({ children }) {
     return () => {
       clearTimeout(connectionTimeout);
       if (pingInterval) clearInterval(pingInterval);
+      ws.close(1000, 'Session changed or unmounted');
     };
-  }, [session, currentChatId]);
+  }, [session?.access_token]);
 
   const joinChat = useCallback((chatId) => {
     setCurrentChatId(chatId);
@@ -170,7 +178,7 @@ export function WebSocketProvider({ children }) {
     if (!session) return [];
 
     try {
-      const res = await fetch(`http://localhost:5000/api/chats/${chatId}/messages?limit=${limit}`, {
+      const res = await fetch(`${API_BASE_URL}/api/chats/${chatId}/messages?limit=${limit}`, {
         headers: {
           'Authorization': `Bearer ${session.access_token}`
         }
